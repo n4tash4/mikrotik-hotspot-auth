@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Wi-Fi Sign In</title>
+    <style>
+        :root {
+            --btn-border: #dadce0;
+            --text: #1d1d1f;
+            --text-secondary: #6e6e73;
+            --bg: #f5f5f7;
+        }
+        * { box-sizing: border-box; }
+        html, body { height: 100%; }
+        body {
+            margin: 0;
+            font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Helvetica Neue", Helvetica, Arial, sans-serif;
+            background: var(--bg);
+            color: var(--text);
+            display: flex;
+            min-height: 100vh;
+            align-items: center;
+            justify-content: center;
+            padding: 24px;
+            -webkit-font-smoothing: antialiased;
+        }
+        .card {
+            width: 100%;
+            max-width: 400px;
+            background: #ffffff;
+            border-radius: 18px;
+            padding: 44px 36px 36px;
+            box-shadow: 0 4px 24px rgba(0,0,0,.08);
+            text-align: center;
+        }
+        .glyph { font-size: 44px; line-height: 1; margin-bottom: 18px; }
+        h1 { font-size: 26px; font-weight: 600; letter-spacing: -0.02em; margin: 0 0 6px; }
+        p.sub { margin: 0 0 28px; color: var(--text-secondary); font-size: 15px; line-height: 1.45; }
+        a.google {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 12px;
+            width: 100%;
+            padding: 13px 16px;
+            border: 1px solid var(--btn-border);
+            border-radius: 12px;
+            background: #fff;
+            color: #3c4043;
+            font-size: 16px;
+            font-weight: 500;
+            text-decoration: none;
+        }
+        a.google:active { background: #f8f9fa; }
+        a.google svg { width: 20px; height: 20px; flex: none; }
+        .err {
+            margin-bottom: 20px;
+            padding: 11px 14px;
+            border-radius: 12px;
+            background: #fff2f2;
+            border: 1px solid #ffd2d2;
+            color: #b3261e;
+            font-size: 14px;
+            text-align: left;
+        }
+        .tip {
+            margin-top: 22px;
+            padding-top: 18px;
+            border-top: 1px solid #ececf0;
+            color: var(--text-secondary);
+            font-size: 13px;
+            line-height: 1.5;
+            text-align: left;
+        }
+        .tip b { color: var(--text); font-weight: 600; }
+        .foot { margin-top: 18px; color: #86868b; font-size: 12px; line-height: 1.5; }
+    </style>
+</head>
+<body>
+    <div class="card">
+        <div class="glyph">&#63743;</div>
+        <h1>Guest Wi-Fi</h1>
+        <p class="sub">Sign in to request access to this network.</p>
+
+        $(if error)
+        <div class="err">$(error)</div>
+        $(endif)
+
+        <a class="google" href="https://wifi.example.com/start?provider=google&amp;mac=$(mac)&amp;ip=$(ip)&amp;orig=$(link-orig-esc)">
+            <svg viewBox="0 0 48 48" aria-hidden="true">
+                <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/>
+                <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/>
+                <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/>
+                <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/>
+            </svg>
+            Sign in with Google
+        </a>
+
+        <div class="tip">
+            <b>Google says this browser isn't supported?</b><br>
+            Open Safari or Chrome and visit any web page that starts with
+            <b>http://</b> (for example <b>neverssl.com</b>). You'll land back here in a full browser.
+        </div>
+
+        <div class="foot">New guests are approved by the network owner. You'll be told if you need to wait.</div>
+    </div>
+</body>
+</html>

@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Connecting</title>
+</head>
+<body>
+    <form id="hs" action="{{.Action}}" method="post">
+        <input type="hidden" name="username" value="{{.User}}">
+        <input type="hidden" name="password" value="{{.Pass}}">
+        <input type="hidden" name="dst" value="{{.Dst}}">
+        <input type="hidden" name="popup" value="true">
+        <noscript><button type="submit">Continue</button></noscript>
+    </form>
+    <p>Connecting&hellip;</p>
+    <script>document.getElementById("hs").submit();</script>
+</body>
+</html>
