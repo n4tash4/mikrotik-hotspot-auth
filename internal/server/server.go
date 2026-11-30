@@ -2,8 +2,11 @@ package server
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"crypto/subtle"
 	"embed"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"html/template"
@@ -254,17 +257,42 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request, f *flow, id *idp
 			Email:   email,
 		})
 	case guestApproved:
-		pw, err := um.RandomPassword()
-		if err == nil {
-			err = s.um.SetPassword(ctx, u.ID, pw)
-		}
-		if err != nil {
+		// Same password every time, so hotspot cookies on the guest's other
+		// devices stay valid (the hotspot re-checks them against User Manager).
+		pw := accountPassword(s.cfg.PasswordKey, email)
+		if err := s.um.SetPassword(ctx, u.ID, pw); err != nil {
 			s.fail(w, http.StatusBadGateway, "The network is having trouble right now. Please try again shortly.", err)
 			return
 		}
-		s.log.Info("guest approved, logging into hotspot", "email", email)
+		if s.cfg.RememberDevices && f.MAC != "" {
+			s.rememberDevice(ctx, f.MAC, email)
+		}
+		s.log.Info("guest approved, logging into hotspot", "email", email, "mac", f.MAC)
 		s.hotspotLogin(w, r, email, pw, f.Orig)
 	}
+}
+
+// rememberDevice registers the device for MAC login. Failure is logged, not
+// shown: the guest still gets online, they just see the portal next time.
+func (s *Server) rememberDevice(ctx context.Context, mac, owner string) {
+	profile, err := s.um.Profile(ctx, owner)
+	if err == nil && profile == "" {
+		profile = s.cfg.UMProfile
+	}
+	if err == nil {
+		err = s.um.EnsureDevice(ctx, mac, owner, s.cfg.UMGroup, profile)
+	}
+	if err != nil {
+		s.log.Warn("could not remember device", "mac", mac, "owner", owner, "err", err)
+	}
+}
+
+// accountPassword derives a stable per-account hotspot password from a secret
+// key, so the service needs no storage to reuse it.
+func accountPassword(key, email string) string {
+	m := hmac.New(sha256.New, []byte(key))
+	m.Write([]byte("hotspot-account:" + email))
+	return base64.RawURLEncoding.EncodeToString(m.Sum(nil))[:32]
 }
 
 func (s *Server) hotspotLogin(w http.ResponseWriter, r *http.Request, user, pass, orig string) {

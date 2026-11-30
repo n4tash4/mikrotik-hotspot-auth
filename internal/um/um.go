@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -87,9 +88,66 @@ func (c *Client) EnsureProfile(ctx context.Context, name, profile string) error 
 }
 
 func (c *Client) SetPassword(ctx context.Context, id, password string) error {
-	return c.do(ctx, http.MethodPatch, "/rest/user-manager/user/"+url.PathEscape(id),
-		map[string]any{"password": password}, nil)
+	return c.update(ctx, id, map[string]any{"password": password})
 }
+
+// DeviceCommentPrefix marks a User Manager account as a remembered device. The
+// rest of the comment is the owner's username; the router's device-sync script
+// mirrors the owner's enabled/disabled state onto the device account.
+const DeviceCommentPrefix = "device-of:"
+
+// Profile returns the User Manager profile assigned to user ("" if none).
+func (c *Client) Profile(ctx context.Context, user string) (string, error) {
+	var rows []map[string]any
+	q := url.Values{"user": {user}}
+	if err := c.do(ctx, http.MethodGet, "/rest/user-manager/user-profile?"+q.Encode(), nil, &rows); err != nil {
+		return "", err
+	}
+	for _, r := range rows {
+		if str(r["user"]) == user {
+			return str(r["profile"]), nil
+		}
+	}
+	return "", nil
+}
+
+// EnsureDevice makes sure an enabled MAC-auth account exists for mac, owned by
+// owner. The hotspot's MAC login (mac-as-username-and-password) then lets the
+// device straight on next time, with no portal. A MAC already remembered for a
+// different owner is handed over to the new one.
+func (c *Client) EnsureDevice(ctx context.Context, mac, owner, group, profile string) error {
+	comment := DeviceCommentPrefix + owner
+	d, err := c.Find(ctx, mac)
+	if err != nil {
+		return err
+	}
+	if d == nil {
+		body := map[string]any{
+			"name":         mac,
+			"password":     mac,
+			"group":        group,
+			"shared-users": "1",
+			"disabled":     "false",
+			"comment":      comment,
+		}
+		if err := c.do(ctx, http.MethodPut, "/rest/user-manager/user", body, nil); err != nil {
+			return err
+		}
+	} else if err := c.update(ctx, d.ID, map[string]any{"disabled": "false", "comment": comment}); err != nil {
+		return err
+	}
+	return c.EnsureProfile(ctx, mac, profile)
+}
+
+func (c *Client) update(ctx context.Context, id string, fields map[string]any) error {
+	// RouterOS wants the raw id ("*4") in the path; it does not decode "%2A4".
+	if !idRE.MatchString(id) {
+		return fmt.Errorf("routeros: unexpected user id %q", id)
+	}
+	return c.do(ctx, http.MethodPatch, "/rest/user-manager/user/"+id, fields, nil)
+}
+
+var idRE = regexp.MustCompile(`^\*[0-9A-Fa-f]+$`)
 
 func RandomPassword() (string, error) {
 	b := make([]byte, 24)

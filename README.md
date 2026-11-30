@@ -87,6 +87,8 @@ The ACME account and the certificate live in `/data`. Without the mount, every r
 | `UM_GROUP` | No | `guests` | User Manager group for new users. |
 | `UM_PROFILE` | No | `guest-basic` | User Manager profile for new users. |
 | `UM_SHARED_USERS` | No | `2` | `shared-users` for new users, which is the number of devices per account. |
+| `HOTSPOT_PASSWORD_KEY` | Yes | | Secret, at least 32 characters. Each approved account's hotspot password is derived from it, so it stays the same across sign-ins. |
+| `REMEMBER_DEVICES` | No | `true` | Register an approved guest's device MAC so the hotspot logs it in by itself next time. |
 | `HA_WEBHOOK_URL` | No | | Home Assistant webhook. If you leave it unset, the service sends no notifications. The webhook ID is a secret. Keep it in `rsc/secrets.local.rsc`. |
 | `MAX_NEW_USERS_PER_HOUR` | No | `30` | Limit on new pending users per hour. |
 | `STAGING` | No | `N` | `Y` uses the Let's Encrypt staging CA. Browsers don't trust its certificates. |

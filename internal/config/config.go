@@ -36,6 +36,11 @@ type Config struct {
 
 	MaxNewUsersPerHour int
 
+	// Secret used to derive each approved account's stable hotspot password.
+	PasswordKey string
+	// Register an approved guest's device MAC for MAC login (default on).
+	RememberDevices bool
+
 	GoogleClientID     string
 	GoogleClientSecret string
 }
@@ -60,6 +65,8 @@ func Load() (*Config, error) {
 		LoginMethod:        LoginMethod(strings.ToLower(env("LOGIN_METHOD", "get"))),
 		HAWebhookURL:       env("HA_WEBHOOK_URL", ""),
 		MaxNewUsersPerHour: envInt("MAX_NEW_USERS_PER_HOUR", 30),
+		PasswordKey:        env("HOTSPOT_PASSWORD_KEY", ""),
+		RememberDevices:    envBool("REMEMBER_DEVICES", true),
 		GoogleClientID:     env("GOOGLE_CLIENT_ID", ""),
 		GoogleClientSecret: env("GOOGLE_CLIENT_SECRET", ""),
 	}
@@ -76,6 +83,7 @@ func Load() (*Config, error) {
 	need("ROUTER_PASSWORD", c.RouterPassword)
 	need("GOOGLE_CLIENT_ID", c.GoogleClientID)
 	need("GOOGLE_CLIENT_SECRET", c.GoogleClientSecret)
+	need("HOTSPOT_PASSWORD_KEY", c.PasswordKey)
 	if !c.TLSDisabled {
 		need("LE_EMAIL", c.LEEmail)
 		need("AWS_ACCESS_KEY_ID", os.Getenv("AWS_ACCESS_KEY_ID"))
