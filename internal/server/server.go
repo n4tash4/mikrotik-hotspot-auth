@@ -45,6 +45,7 @@ type Server struct {
 	log       *slog.Logger
 
 	states *stateStore
+	waits  *stateStore // signed-in guests waiting for approval, keyed by an opaque token
 	tmpl   *template.Template
 
 	mu         sync.Mutex
@@ -64,6 +65,7 @@ func New(cfg *config.Config, providers []*idp.Provider, umc *um.Client, ha *noti
 		ha:         ha,
 		log:        log,
 		states:     newStateStore(10 * time.Minute),
+		waits:      newStateStore(2 * time.Hour),
 		tmpl:       t,
 		lastNotify: make(map[string]time.Time),
 	}
@@ -78,6 +80,8 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /start", s.handleStart)
 	mux.HandleFunc("GET /callback", s.handleCallback)
+	mux.HandleFunc("GET /status", s.handleStatus)
+	mux.HandleFunc("GET /continue", s.handleContinue)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain")
 		_, _ = w.Write([]byte("ok\n"))
@@ -93,7 +97,10 @@ func (s *Server) Handler() http.Handler {
 	return secureHeaders(mux)
 }
 
-func (s *Server) Sweep() { s.states.sweep() }
+func (s *Server) Sweep() {
+	s.states.sweep()
+	s.waits.sweep()
+}
 
 func secureHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -250,26 +257,91 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request, f *flow, id *idp
 	switch state {
 	case guestNew, guestPending:
 		s.notifyPending(ctx, id, email, display, f, state == guestNew)
-		s.page(w, http.StatusOK, pageData{
-			Title:   "Waiting for approval",
-			Heading: "Thanks, you're signed in",
-			Message: "Access to this network is approved manually, and the owner has been told you're here. Once you're approved, open the Wi-Fi sign-in page again and tap sign in to get online.",
-			Email:   email,
-		})
-	case guestApproved:
-		// Same password every time, so hotspot cookies on the guest's other
-		// devices stay valid (the hotspot re-checks them against User Manager).
-		pw := accountPassword(s.cfg.PasswordKey, email)
-		if err := s.um.SetPassword(ctx, u.ID, pw); err != nil {
-			s.fail(w, http.StatusBadGateway, "The network is having trouble right now. Please try again shortly.", err)
+		token, err := randToken(32)
+		if err != nil {
+			s.fail(w, http.StatusInternalServerError, "Something went wrong. Please try again.", err)
 			return
 		}
-		if s.cfg.RememberDevices && f.MAC != "" {
-			s.rememberDevice(ctx, f.MAC, email)
-		}
-		s.log.Info("guest approved, logging into hotspot", "email", email, "mac", f.MAC)
-		s.hotspotLogin(w, r, email, pw, f.Orig)
+		f.Email = email
+		s.waits.put(token, f)
+		s.renderWaiting(w, token, email)
+	case guestApproved:
+		s.loginApproved(w, r, u, email, f)
 	}
+}
+
+// loginApproved gives an approved guest their hotspot session.
+func (s *Server) loginApproved(w http.ResponseWriter, r *http.Request, u *um.User, email string, f *flow) {
+	ctx := r.Context()
+	// Same password every time, so hotspot cookies on the guest's other
+	// devices stay valid (the hotspot re-checks them against User Manager).
+	pw := accountPassword(s.cfg.PasswordKey, email)
+	if err := s.um.SetPassword(ctx, u.ID, pw); err != nil {
+		s.fail(w, http.StatusBadGateway, "The network is having trouble right now. Please try again shortly.", err)
+		return
+	}
+	if s.cfg.RememberDevices && f.MAC != "" {
+		s.rememberDevice(ctx, f.MAC, email)
+	}
+	s.log.Info("guest approved, logging into hotspot", "email", email, "mac", f.MAC)
+	s.hotspotLogin(w, r, email, pw, f.Orig)
+}
+
+func (s *Server) renderWaiting(w http.ResponseWriter, token, email string) {
+	s.render(w, http.StatusOK, "waiting.html", struct{ Token, Email string }{token, email})
+}
+
+// approval reports whether the waiting guest's account is enabled.
+func (s *Server) approval(ctx context.Context, f *flow) (*um.User, bool, error) {
+	u, err := s.um.Find(ctx, f.Email)
+	if err != nil {
+		return nil, false, err
+	}
+	return u, u != nil && !u.Disabled, nil
+}
+
+// handleStatus is polled by the waiting page: {"state":"pending"|"approved"|"expired"}.
+func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	f := s.waits.get(r.URL.Query().Get("t"))
+	if f == nil {
+		_, _ = w.Write([]byte(`{"state":"expired"}` + "\n"))
+		return
+	}
+	_, ok, err := s.approval(r.Context(), f)
+	if err != nil {
+		s.log.Error("status check failed", "email", f.Email, "err", err)
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = w.Write([]byte(`{"state":"error"}` + "\n"))
+		return
+	}
+	if ok {
+		_, _ = w.Write([]byte(`{"state":"approved"}` + "\n"))
+		return
+	}
+	_, _ = w.Write([]byte(`{"state":"pending"}` + "\n"))
+}
+
+// handleContinue logs a guest in once they've been approved.
+func (s *Server) handleContinue(w http.ResponseWriter, r *http.Request) {
+	token := r.URL.Query().Get("t")
+	f := s.waits.get(token)
+	if f == nil {
+		s.page(w, http.StatusOK, pageData{Title: "Sign in again", Heading: "Sign in again",
+			Message: "This page has expired. Open any web page to get back to the Wi-Fi sign-in."})
+		return
+	}
+	u, ok, err := s.approval(r.Context(), f)
+	if err != nil {
+		s.fail(w, http.StatusBadGateway, "The network is having trouble right now. Please try again shortly.", err)
+		return
+	}
+	if !ok {
+		s.renderWaiting(w, token, f.Email)
+		return
+	}
+	s.waits.take(token)
+	s.loginApproved(w, r, u, f.Email, f)
 }
 
 // rememberDevice registers the device for MAC login. Failure is logged, not

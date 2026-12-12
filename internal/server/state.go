@@ -14,6 +14,7 @@ type flow struct {
 	Orig     string
 	MAC      string
 	IP       string
+	Email    string // set once the guest is signed in and waiting for approval
 	Expires  time.Time
 }
 
@@ -43,6 +44,17 @@ func (s *stateStore) take(key string) *flow {
 	}
 	delete(s.m, key)
 	if time.Now().After(f.Expires) {
+		return nil
+	}
+	return f
+}
+
+// get returns the flow without consuming it (nil if missing or expired).
+func (s *stateStore) get(key string) *flow {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f, ok := s.m[key]
+	if !ok || time.Now().After(f.Expires) {
 		return nil
 	}
 	return f

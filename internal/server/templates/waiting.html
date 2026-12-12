@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Waiting for approval</title>
+    <style>
+        :root { --text:#1d1d1f; --text-secondary:#6e6e73; --bg:#f5f5f7; --blue:#0071e3; }
+        * { box-sizing: border-box; }
+        body {
+            margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px;
+            font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Helvetica, Arial, sans-serif;
+            background: var(--bg); color: var(--text); -webkit-font-smoothing: antialiased;
+        }
+        .card { width: 100%; max-width: 400px; background: #fff; border-radius: 18px; padding: 44px 36px 36px;
+                box-shadow: 0 4px 24px rgba(0,0,0,.08); text-align: center; }
+        h1 { font-size: 24px; font-weight: 600; letter-spacing: -0.02em; margin: 0 0 10px; }
+        p { margin: 0; color: var(--text-secondary); font-size: 15px; line-height: 1.5; }
+        .who { margin-top: 18px; font-size: 13px; color: #86868b; word-break: break-all; }
+        .spinner { width: 36px; height: 36px; margin: 0 auto 22px; border-radius: 50%;
+                   border: 3px solid #e5e5ea; border-top-color: var(--blue); animation: spin .9s linear infinite; }
+        @keyframes spin { to { transform: rotate(360deg); } }
+        @media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 3s; } }
+        .tick { width: 44px; height: 44px; margin: 0 auto 18px; border-radius: 50%; background: #34c759;
+                color: #fff; font-size: 26px; line-height: 44px; }
+        a.go { display: block; margin-top: 24px; padding: 14px; border-radius: 12px; background: var(--blue);
+               color: #fff; font-size: 17px; font-weight: 500; text-decoration: none; }
+        [hidden] { display: none !important; }
+    </style>
+</head>
+<body>
+    <main class="card">
+        <section id="waiting">
+            <div class="spinner" role="status" aria-label="Waiting"></div>
+            <h1>Waiting for approval</h1>
+            <p>The network owner has been told you're here. Keep this page open; it updates by itself.</p>
+        </section>
+        <section id="approved" hidden>
+            <div class="tick" aria-hidden="true">&#10003;</div>
+            <h1>You're approved</h1>
+            <p>Tap below to get online.</p>
+            <a class="go" href="/continue?t={{.Token}}">Start browsing</a>
+        </section>
+        <section id="expired" hidden>
+            <h1>Sign in again</h1>
+            <p>This page has expired. Open any web page to get back to the Wi-Fi sign-in.</p>
+        </section>
+        <p class="who">Signed in as {{.Email}}</p>
+    </main>
+    <script>
+        (function () {
+            var token = {{.Token}};
+            var show = function (id) {
+                ["waiting", "approved", "expired"].forEach(function (s) {
+                    document.getElementById(s).hidden = (s !== id);
+                });
+            };
+            var poll = function () {
+                fetch("/status?t=" + encodeURIComponent(token), { cache: "no-store" })
+                    .then(function (r) { return r.json(); })
+                    .then(function (d) {
+                        if (d.state === "approved") { show("approved"); return; }
+                        if (d.state === "expired") { show("expired"); return; }
+                        setTimeout(poll, 4000);
+                    })
+                    .catch(function () { setTimeout(poll, 4000); });
+            };
+            setTimeout(poll, 4000);
+        })();
+    </script>
+</body>
+</html>
