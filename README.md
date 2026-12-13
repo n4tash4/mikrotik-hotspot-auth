@@ -10,7 +10,20 @@ Until then, the guest can reach only the sign-in service and the Google hosts in
 The examples use `wifi.example.com` for the service, `10.0.20.6` for the container, `10.0.20.1` for the router, and `10.0.4.0/24` for the guest network.
 Replace them with your own values.
 
-## How sign-in works
+## Requirements
+
+- RouterOS 7.6 or later with the `container` and `user-manager` packages, and container mode enabled (`/system/device-mode/print` shows `container: yes`).
+- A hotspot that authenticates against User Manager over RADIUS.
+- An ext4 disk mounted at `/storage`.
+- A bridge named `bridge-containers`. The scripts attach the container's veth to it.
+- `bridge-containers` in the `mgmt` interface list, so the container can reach the REST API on port 80. The service uses the plain-HTTP `www` service for REST.
+- A Google OAuth client of type **Web application**.
+- A Route 53 hosted zone for `DOMAIN`, and an IAM user with the policy in the [mikrotik-nginx README](https://github.com/n4tash4/mikrotik-nginx#iam-policy).
+- To build: Go 1.26 or later, Docker with Buildx, and `skopeo`.
+
+## Reference
+
+### How sign-in works
 
 1. The hotspot redirects the guest to `login.html`, which has a **Sign in with Google** button.
 2. The button opens `https://wifi.example.com/start`. The service starts the OAuth authorization-code flow with PKCE.
@@ -33,31 +46,7 @@ To approve a guest, enable the user:
 You can also add and enable an email address before the guest signs in.
 To revoke access, disable the user. The guest's next login fails.
 
-## Requirements
-
-- RouterOS 7.6 or later with the `container` and `user-manager` packages, and container mode enabled (`/system/device-mode/print` shows `container: yes`).
-- A hotspot that authenticates against User Manager over RADIUS.
-- An ext4 disk mounted at `/storage`.
-- A bridge named `bridge-containers`. The scripts attach the container's veth to it.
-- `bridge-containers` in the `mgmt` interface list, so the container can reach the REST API on port 80. The service uses the plain-HTTP `www` service for REST.
-- A Google OAuth client of type **Web application**.
-- A Route 53 hosted zone for `DOMAIN`, and an IAM user with the policy in the [mikrotik-nginx README](https://github.com/n4tash4/mikrotik-nginx#iam-policy).
-- To build: Go 1.26 or later, Docker with Buildx, and `skopeo`.
-
-## Build
-
-```sh
-./build.sh    # writes hotspot-auth-arm64.tar
-```
-
-`build.sh` compiles a static arm64 binary on the build host and copies it into a `FROM scratch` image.
-The image has no shell and no SSH server, so `/container/shell` does not work. Read the container log instead.
-The binary embeds the CA roots and the time zone data. The container is not privileged.
-
-The service gets its TLS certificate itself, with [lego](https://go-acme.github.io/lego/) and DNS-01 through Route 53.
-The ACME account and the certificate live in `/data`. Without the mount, every restart requests a new certificate, and you can hit Let's Encrypt rate limits.
-
-## Paths on the router
+### Paths on the router
 
 | Path | Purpose |
 |---|---|
@@ -65,7 +54,7 @@ The ACME account and the certificate live in `/data`. Without the mount, every r
 | `/storage/containers/hotspot-auth` | Container root-dir. RouterOS deletes it when you remove the container. |
 | `/storage/container-data/hotspot-auth/data` | Mounted at `/data`. The ACME account and the certificate. |
 
-## Environment variables
+### Environment variables
 
 `rsc/01-router-hotspot-auth.rsc` sets the non-secret variables, and also `TZ`, in the `hotspot-auth` env list. `rsc/secrets.local.rsc` sets the secrets.
 
@@ -100,14 +89,52 @@ The ACME account and the certificate live in `/data`. Without the mount, every r
 
 If a required variable is missing, the service logs every missing name and exits.
 
-## Ports
+### Ports
 
 | Port | Use |
 |---|---|
 | 443/tcp | Sign-in flow. |
 | 80/tcp | Redirect to HTTPS, and `/healthz`. |
 
-## Deploy
+### Code layout
+
+| Path | Contents |
+|---|---|
+| `cmd/hotspot-auth` | Entry point. |
+| `internal/config` | Environment variables. |
+| `internal/idp` | OIDC provider: authorization URL, PKCE, and ID token checks. |
+| `internal/um` | RouterOS REST client for User Manager. |
+| `internal/notify` | Home Assistant webhook. |
+| `internal/certs` | Let's Encrypt certificates through lego. |
+| `internal/server` | HTTP handlers and page templates. |
+| `hotspot/login.html` | Hotspot login page. |
+| `rsc/` | RouterOS setup scripts. |
+
+### Security
+
+- Sign-in uses the authorization-code flow with PKCE. The `state` value is tied to the browser with an `HttpOnly` cookie, and the service checks a nonce in the ID token.
+- The service accepts only email addresses that Google marks as verified.
+- The REST API user is in a group with the minimum policies and can log in only from the container's address. The service never uses `admin`.
+- The hand-off to the hotspot is plain HTTP on an open network, so anyone on that network can read the one-time password. It works only until that guest signs in again, and it logs in only as that guest.
+- `MAX_NEW_USERS_PER_HOUR` limits how fast new Google accounts can fill User Manager.
+- If the guest network can reach router services, the address restriction on the REST user is what stops a guest from using it. Keep the guest network out of any management interface list.
+
+## Procedures
+
+### Build
+
+```sh
+./build.sh    # writes hotspot-auth-arm64.tar
+```
+
+`build.sh` compiles a static arm64 binary on the build host and copies it into a `FROM scratch` image.
+The image has no shell and no SSH server. See [`/container/shell` does not work](#containershell-does-not-work).
+The binary embeds the CA roots and the time zone data. The container is not privileged.
+
+The service gets its TLS certificate itself, with [lego](https://go-acme.github.io/lego/) and DNS-01 through Route 53.
+The ACME account and the certificate live in `/data`. Without the mount, every restart requests a new certificate, and you can hit Let's Encrypt rate limits.
+
+### Deploy
 
 1. In the Google Cloud console, create an OAuth client of type **Web application** with the redirect URI `https://wifi.example.com/callback`.
 	Set the consent screen to **External** and publish it. In testing mode, only listed test users can sign in. The scopes `openid`, `email`, and `profile` need no Google verification.
@@ -126,8 +153,7 @@ If a required variable is missing, the service logs every missing name and exits
 	2. `rsc/01-router-hotspot-auth.rsc`, which creates the veth, the env and mount lists, and the container, then starts the container.
 	3. `rsc/02-router-hotspot-integration.rsc`, which adds the split DNS entry, the walled garden, and the firewall rules.
 
-	If RouterOS does not create the mount source, run `/file/add name=storage/container-data/hotspot-auth/data type=directory` first.
-	The container must finish extracting the image before it starts. If `/container/start` fails, wait until `/container/print` shows `stopped`, then start it again.
+	If the import fails on the mount source, or `/container/start` fails, see [RouterOS does not create the mount source](#routeros-does-not-create-the-mount-source) and [`/container/start` fails right after the import](#containerstart-fails-right-after-the-import).
 6. Upload the login page:
 
 	```sh
@@ -137,7 +163,7 @@ If a required variable is missing, the service logs every missing name and exits
 7. Optional: in Home Assistant, create an automation with a **Webhook** trigger and put its URL in `HA_WEBHOOK_URL`.
 	The service posts JSON with the fields `event`, `provider`, `email`, `name`, `mac`, `ip`, `new`, and `time`.
 
-### Firewall and DNS rules
+#### Firewall and DNS rules
 
 `rsc/02-router-hotspot-integration.rsc` does not use `/ip/hotspot/walled-garden`.
 The hotspot redirects unauthenticated HTTPS (port 443) to its proxy with a dst-NAT rule, and its `hs-unauth` chain drops other forwarded traffic.
@@ -152,6 +178,44 @@ The router resolves the FQDN entries in the list. Guests use the router as their
 The script also adds a static DNS entry that resolves `wifi.example.com` to the container. Only the guest's browser resolves this name, so it needs no public DNS record. The certificate is still publicly trusted.
 
 The list leaves out `www.google.com` on purpose, because it would also let pending guests use Google search. Add it only if sign-in needs it.
+
+### Add a provider
+
+`internal/idp` is a generic OIDC client.
+To add a provider, register another `idp.NewOIDC(...)` in `cmd/hotspot-auth/main.go` and add a button to `hotspot/login.html` that opens `/start?provider=<name>`.
+
+### Upgrade
+
+The image is `FROM scratch` and shares no layers with the Debian-based containers, so you can upgrade it while they run.
+
+1. Upload the new tar.
+2. Run `rsc/upgrade.rsc`. It stops the container, removes it, and adds it again. The script sets `dns=10.0.20.1` only. To use the same DNS list as `rsc/01-router-hotspot-auth.rsc`, add `8.8.8.8` to it.
+
+The certificate is on the data mount, so it survives. `rsc/upgrade.rsc` hard-codes `dns=10.0.20.1` and the root-dir `/storage/containers/hotspot-auth`. Edit it if your values differ.
+
+### Remove
+
+Run these commands on the router. The first block removes the container. The second block removes the DNS entry, the firewall rules, and the REST user.
+
+```
+/container/stop   [find where hostname="hotspot-auth"]
+/container/remove [find where hostname="hotspot-auth"]
+/interface/bridge/port/remove [find interface=veth-hotspot-auth]
+/interface/veth/remove [find name=veth-hotspot-auth]
+/container/envs/remove   [find where list=hotspot-auth]
+/container/mounts/remove [find where list=hotspot-auth]
+```
+
+```
+/ip/firewall/filter/remove [find comment~"hotspot-auth: walled"]
+/ip/firewall/nat/remove    [find comment~"hotspot-auth: walled"]
+/ip/firewall/address-list/remove [find list=hotspot-walled]
+/user/remove [find name=hotspot-auth]
+/user/group/remove [find name=hotspot-auth]
+/ip/dns/static/remove [find name="wifi.example.com"]
+```
+
+The data in `/storage/container-data/hotspot-auth/data` stays on the disk. Delete it if you no longer need the certificate.
 
 ## Verify
 
@@ -180,74 +244,74 @@ curl -i https://wifi.example.com/healthz    # 200 and "ok", with a trusted certi
 
 From a phone on the guest network, before you sign in, `https://wifi.example.com/healthz` returns `ok` with no certificate warning, and `https://example.com` does not load.
 
-## Test before you rely on it
+### Test on a phone on the guest network
 
 Test each item on a real phone on the guest network.
 
-1. Captive-portal browsers. Google can refuse to sign in from an embedded captive-portal browser and return `disallowed_useragent`. The login page tells guests to open Safari or Chrome instead. Test both ways.
-2. Walled garden. Before you sign in, check which Google pages fail to load, and add their hosts to `list=hotspot-walled` in `rsc/02-router-hotspot-integration.rsc`. Check that other sites stay blocked.
+1. Captive-portal browsers. Sign in from the captive-portal browser and from Safari or Chrome. See [Google returns `disallowed_useragent`](#google-returns-disallowed_useragent).
+2. Walled garden. Before you sign in, check which Google pages fail to load. Check that other sites stay blocked.
 3. Rule order. In `/ip/firewall/filter/print`, the `hotspot-auth: walled garden` rules must be above the dynamic hotspot `hs-unauth` jump.
-4. Login method. Check that the hotspot accepts `/login?username=...&password=...`. If it doesn't, set `LOGIN_METHOD=post`.
-5. REST permissions. If the service logs `403` from RouterOS, read the note about the `policy` policy in `rsc/secrets.local.rsc.example`.
+4. Login method. Check that the hotspot accepts `/login?username=...&password=...`.
+5. REST permissions. Check that the service logs no `403` from RouterOS.
 6. Pending flow. Sign in with a new Google account. You get a notification and the guest sees the waiting page. Enable the user, tap the button again, and check that the guest is online. Disable the user and check that the guest's next login fails.
 
-## Upgrade
+## Gotchas and debugging
 
-The image is `FROM scratch` and shares no layers with the Debian-based containers, so you can upgrade it while they run.
+### Google returns `disallowed_useragent`
 
-1. Upload the new tar.
-2. Run `rsc/upgrade.rsc`. It stops the container, removes it, and adds it again. The script sets `dns=10.0.20.1` only. To use the same DNS list as `rsc/01-router-hotspot-auth.rsc`, add `8.8.8.8` to it.
+**Symptom.** Sign-in fails inside the captive-portal browser with `disallowed_useragent`.
+**Cause.** Google refuses OAuth in an embedded captive-portal browser.
+**Fix.** The login page tells guests to open Safari or Chrome. Test both paths on a real phone.
 
-The certificate is on the data mount, so it survives. `rsc/upgrade.rsc` hard-codes `dns=10.0.20.1` and the root-dir `/storage/containers/hotspot-auth`. Edit it if your values differ.
+### A Google page fails to load before sign-in
 
-## Remove
+**Symptom.** The Google sign-in page loads partly or not at all.
+**Cause.** The walled garden lacks a host that the page uses.
+**Fix.** Add the host to `list=hotspot-walled` in `rsc/02-router-hotspot-integration.rsc`. Check that other sites stay blocked. `www.google.com` is left out on purpose, because it would let pending guests use Google search.
 
-Run these commands on the router. The first block removes the container. The second block removes the DNS entry, the firewall rules, and the REST user.
+### The sign-in container is unreachable from the guest network
 
-```
-/container/stop   [find where hostname="hotspot-auth"]
-/container/remove [find where hostname="hotspot-auth"]
-/interface/bridge/port/remove [find interface=veth-hotspot-auth]
-/interface/veth/remove [find name=veth-hotspot-auth]
-/container/envs/remove   [find where list=hotspot-auth]
-/container/mounts/remove [find where list=hotspot-auth]
-```
+**Symptom.** `https://wifi.example.com/healthz` does not load on the guest network.
+**Cause.** A static reject rule from the guest network to the LAN, or the dynamic `hs-unauth` jump, sits above the `hotspot-auth: walled garden` rules.
+**Fix.** Check `/ip/firewall/filter/print`. Move the walled garden rules above both.
 
-```
-/ip/firewall/filter/remove [find comment~"hotspot-auth: walled"]
-/ip/firewall/nat/remove    [find comment~"hotspot-auth: walled"]
-/ip/firewall/address-list/remove [find list=hotspot-walled]
-/user/remove [find name=hotspot-auth]
-/user/group/remove [find name=hotspot-auth]
-/ip/dns/static/remove [find name="wifi.example.com"]
-```
+### The hotspot rejects the credentials
 
-The data in `/storage/container-data/hotspot-auth/data` stays on the disk. Delete it if you no longer need the certificate.
+**Symptom.** The browser reaches the hotspot login URL and login fails.
+**Cause.** The hotspot does not accept `/login?username=...&password=...`.
+**Fix.** Set `LOGIN_METHOD=post`.
 
-## Add a provider
+### The service logs `403` from RouterOS
 
-`internal/idp` is a generic OIDC client.
-To add a provider, register another `idp.NewOIDC(...)` in `cmd/hotspot-auth/main.go` and add a button to `hotspot/login.html` that opens `/start?provider=<name>`.
+**Symptom.** REST calls to the router return `403`.
+**Cause.** The REST user's group lacks a policy. The `policy` policy note in `rsc/secrets.local.rsc.example` covers the usual case.
+**Fix.** Read that note and adjust the group.
 
-## Code layout
+### `/container/start` fails right after the import
 
-| Path | Contents |
-|---|---|
-| `cmd/hotspot-auth` | Entry point. |
-| `internal/config` | Environment variables. |
-| `internal/idp` | OIDC provider: authorization URL, PKCE, and ID token checks. |
-| `internal/um` | RouterOS REST client for User Manager. |
-| `internal/notify` | Home Assistant webhook. |
-| `internal/certs` | Let's Encrypt certificates through lego. |
-| `internal/server` | HTTP handlers and page templates. |
-| `hotspot/login.html` | Hotspot login page. |
-| `rsc/` | RouterOS setup scripts. |
+**Symptom.** The container does not start.
+**Cause.** RouterOS is still extracting the image.
+**Fix.** Wait until `/container/print` shows `stopped`, then start it again.
 
-## Security
+### RouterOS does not create the mount source
 
-- Sign-in uses the authorization-code flow with PKCE. The `state` value is tied to the browser with an `HttpOnly` cookie, and the service checks a nonce in the ID token.
-- The service accepts only email addresses that Google marks as verified.
-- The REST API user is in a group with the minimum policies and can log in only from the container's address. The service never uses `admin`.
-- The hand-off to the hotspot is plain HTTP on an open network, so anyone on that network can read the one-time password. It works only until that guest signs in again, and it logs in only as that guest.
-- `MAX_NEW_USERS_PER_HOUR` limits how fast new Google accounts can fill User Manager.
-- If the guest network can reach router services, the address restriction on the REST user is what stops a guest from using it. Keep the guest network out of any management interface list.
+**Symptom.** The container fails because `/storage/container-data/hotspot-auth/data` does not exist.
+**Cause.** RouterOS does not create the mount source.
+**Fix.** Run `/file/add name=storage/container-data/hotspot-auth/data type=directory`.
+
+### Every restart requests a new certificate
+
+**Symptom.** Let's Encrypt rate limits hit.
+**Cause.** `/data` is not a mount, so the ACME account and the certificate do not persist.
+**Fix.** Add the mount from [Paths on the router](#paths-on-the-router).
+
+### `/container/shell` does not work
+
+**Symptom.** `/container/shell` fails.
+**Cause.** The image is `FROM scratch` and has no shell or SSH server.
+**Fix.** Read the container log with `/log/print where message~"hotspot-auth"`.
+
+## Related
+
+- [RouterOS container documentation](https://help.mikrotik.com/docs/display/ROS/Container)
+- [mikrotik-nginx](https://github.com/n4tash4/mikrotik-nginx#iam-policy): Route 53 IAM policy
